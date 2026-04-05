@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulador de Pipa Realista</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: sans-serif; }
+        canvas { display: block; }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            user-select: none;
+            max-width: 250px;
+        }
+        .control-group { margin-bottom: 10px; }
+        label { display: block; font-size: 12px; font-weight: bold; }
+        input[type="range"] { width: 100%; }
+        .value { float: right; font-weight: normal; }
+        h3 { margin: 0 0 10px 0; font-size: 16px; }
+        .instructions { font-size: 11px; color: #444; margin-top: 10px; border-top: 1px solid #ccc; pt: 5px; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <h3>Controle da Pipa</h3>
+        <div class="control-group">
+            <label>Velocidade do Vento <span class="value" id="windSpeedVal">15</span></label>
+            <input type="range" id="windSpeed" min="0" max="50" value="15">
+        </div>
+        <div class="control-group">
+            <label>Turbulência <span class="value" id="turbulenceVal">0.5</span></label>
+            <input type="range" id="turbulence" min="0" max="2" step="0.1" value="0.5">
+        </div>
+        <div class="control-group">
+            <label>Gravidade <span class="value" id="gravityVal">9.8</span></label>
+            <input type="range" id="gravity" min="0" max="20" step="0.1" value="9.8">
+        </div>
+        <div class="control-group">
+            <label>Comprimento da Linha <span class="value" id="lineLengthVal">200</span></label>
+            <input type="range" id="lineLength" min="50" max="1000" value="200">
+        </div>
+        <div class="control-group">
+            <label>Peso da Pipa <span class="value" id="kiteWeightVal">1.0</span></label>
+            <input type="range" id="kiteWeight" min="0.1" max="5.0" step="0.1" value="1.0">
+        </div>
+        <div class="instructions">
+            Use as <b>Setas</b> ou <b>WASD</b> para controlar a pipa.<br>
+            A câmera segue a pipa automaticamente.
+        </div>
+    </div>
+    <canvas id="simCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Configurações e Estado
+        let config = {
+            windSpeed: 15,
+            turbulence: 0.5,
+            gravity: 9.8,
+            lineMax: 200,
+            kiteWeight: 1.0,
+            airDensity: 1.225,
+            kiteArea: 0.5,
+            dragCoeff: 0.8,
+            liftCoeff: 1.2
+        };
+
+        // UI Updates
+        const inputs = ['windSpeed', 'turbulence', 'gravity', 'lineLength', 'kiteWeight'];
+        inputs.forEach(id => {
+            const el = document.getElementById(id);
+            const valEl = document.getElementById(id + 'Val');
+            el.addEventListener('input', (e) => {
+                let val = parseFloat(e.target.value);
+                valEl.textContent = val;
+                if (id === 'lineLength') config.lineMax = val;
+                else config[id] = val;
+            });
+        });
+
+        // Pipa e Física
+        let kite = {
+            x: 100,
+            y: -100,
+            vx: 0,
+            vy: 0,
+            angle: 0, // radianos
+            targetAngle: 0
+        };
+
+        let anchor = { x: 0, y: 0 }; // Onde a pessoa segura a linha
+        let keys = {};
+
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            anchor.x = canvas.width / 2;
+            anchor.y = canvas.height - 50;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        let lastTime = performance.now();
+        let time = 0;
+
+        function update() {
+            const now = performance.now();
+            const dt = Math.min((now - lastTime) / 1000, 0.032); // segundos
+            lastTime = now;
+            time += dt;
+
+            // 1. Força do Vento (Horizontal + Turbulência)
+            let currentWind = config.windSpeed + Math.sin(time * 2) * config.windSpeed * 0.2 * config.turbulence;
+            // Adiciona ruído aleatório
+            currentWind += (Math.random() - 0.5) * 5 * config.turbulence;
+
+            // 2. Aerodinâmica (Simplificada: Sustentação e Arrasto)
+            // A pipa tende a se alinhar com o vento e a tensão da linha
+            let dx = kite.x - anchor.x;
+            let dy = kite.y - anchor.y;
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            
+            // Controle do usuário (inclinação da pipa)
+            if (keys['ArrowLeft'] || keys['KeyA']) kite.targetAngle = -0.5;
+            else if (keys['ArrowRight'] || keys['KeyD']) kite.targetAngle = 0.5;
+            else kite.targetAngle = 0;
+
+            // Suaviza a rotação
+            kite.angle += (kite.targetAngle - kite.angle) * 5 * dt;
+
+            // Força de Arrasto (Drag) = 0.5 * rho * v^2 * A * Cd
+            let relativeWindX = currentWind - kite.vx;
+            let dragX = 0.5 * config.airDensity * (relativeWindX * Math.abs(relativeWindX)) * config.kiteArea * config.dragCoeff;
+            
+            // Força de Sustentação (Lift) - depende do ângulo de ataque
+            // O ângulo de ataque efetivo é a diferença entre o ângulo da pipa e a direção do vento relativo
+            let attackAngle = kite.angle + (Math.atan2(kite.vy, currentWind - kite.vx) * 0.5);
+            let liftY = 0.5 * config.airDensity * (currentWind * currentWind) * config.kiteArea * config.liftCoeff * Math.cos(attackAngle);
+            let liftX = 0.5 * config.airDensity * (currentWind * currentWind) * config.kiteArea * config.liftCoeff * Math.sin(attackAngle);
+            
+            // Estabilidade: a rabiola e o formato tendem a estabilizar a pipa
+            let stabilityTorque = -kite.angle * 2.0;
+            kite.vx += stabilityTorque * dt;
+
+            // 3. Gravidade
+            let gravityForce = config.kiteWeight * config.gravity;
+
+            // 4. Tensão da Linha (Spring-like quando esticada)
+            let tensionX = 0;
+            let tensionY = 0;
+            if (dist > config.lineMax) {
+                let over = dist - config.lineMax;
+                let k = 500; // Rigidez da linha
+                let force = over * k;
+                tensionX = -(dx / dist) * force;
+                tensionY = -(dy / dist) * force;
+                
+                // Amortecimento da linha para evitar oscilação infinita
+                let damping = 10;
+                tensionX -= kite.vx * damping;
+                tensionY -= kite.vy * damping;
+            }
+
+            // 5. Integração de Movimento (F = m*a => a = F/m)
+            let ax = (dragX + liftX + tensionX) / config.kiteWeight;
+            let ay = (liftY - gravityForce + tensionY) / config.kiteWeight;
+
+            kite.vx += ax * dt;
+            kite.vy += ay * dt;
+
+            // Atrito do ar (damping geral)
+            kite.vx *= 0.99;
+            kite.vy *= 0.99;
+
+            kite.x += kite.vx * dt;
+            kite.y -= kite.vy * dt; // Y invertido no canvas
+
+            // Chão (limite)
+            if (kite.y > anchor.y) {
+                kite.y = anchor.y;
+                kite.vy = 0;
+                kite.vx *= 0.8;
+            }
+
+            draw();
+            requestAnimationFrame(update);
+        }
+
+        function draw() {
+            // Limpa com gradiente de céu
+            let grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            grad.addColorStop(0, "#1E90FF");
+            grad.addColorStop(1, "#87CEEB");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Chão
+            ctx.fillStyle = "#228B22";
+            ctx.fillRect(0, anchor.y, canvas.width, 50);
+
+            // Câmera (segue a pipa suavemente)
+            ctx.save();
+            let camX = -kite.x + canvas.width / 2;
+            let camY = -kite.y + canvas.height / 2;
+            // Limita a câmera para não mostrar muito abaixo do chão
+            camY = Math.min(camY, 0);
+            ctx.translate(camX, camY);
+
+            // Desenha a Linha (com uma leve curva de catenária/tensão)
+            ctx.beginPath();
+            ctx.moveTo(anchor.x, anchor.y);
+            // Curva simples para parecer real
+            let midX = (anchor.x + kite.x) / 2;
+            let midY = (anchor.y + kite.y) / 2 + 20; // Barriga da linha
+            ctx.quadraticCurveTo(midX, midY, kite.x, kite.y);
+            ctx.strokeStyle = "#eee";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            // Desenha a Pipa
+            ctx.save();
+            ctx.translate(kite.x, kite.y);
+            ctx.rotate(kite.angle);
+            
+            // Corpo da Pipa (Losango)
+            ctx.beginPath();
+            ctx.moveTo(0, -25); // Topo
+            ctx.lineTo(20, 0);  // Direita
+            ctx.lineTo(0, 35);  // Baixo
+            ctx.lineTo(-20, 0); // Esquerda
+            ctx.closePath();
+            ctx.fillStyle = "#FF4500";
+            ctx.fill();
+            ctx.strokeStyle = "#000";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Varetas
+            ctx.beginPath();
+            ctx.moveTo(0, -25); ctx.lineTo(0, 35);
+            ctx.moveTo(-20, 0); ctx.lineTo(20, 0);
+            ctx.strokeStyle = "#deb887";
+            ctx.stroke();
+
+            // Rabiola (simples mas dinâmica)
+            ctx.beginPath();
+            ctx.moveTo(0, 35);
+            let tailX = 0;
+            let tailY = 35;
+            for(let i=1; i<=15; i++) {
+                // A rabiola é empurrada pelo vento e pela velocidade da pipa
+                let windEffect = (currentWind - kite.vx) * 0.1 * i;
+                let swing = Math.sin(time * 10 + i * 0.5) * 5;
+                tailX += windEffect + swing;
+                tailY += 10;
+                ctx.lineTo(tailX, tailY);
+                // Desenha os lacinhos da rabiola
+                if (i % 3 === 0) {
+                    ctx.save();
+                    ctx.translate(tailX, tailY);
+                    ctx.rotate(Math.PI/4);
+                    ctx.fillRect(-2, -2, 4, 4);
+                    ctx.restore();
+                }
+            }
+            ctx.strokeStyle = "#000";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            ctx.restore();
+
+            // Desenha o "Piloto"
+            ctx.fillStyle = "#333";
+            ctx.fillRect(anchor.x - 5, anchor.y - 10, 10, 20);
+
+            ctx.restore();
+        }
+
+        update();
+    </script>
+</body>
+</html>
